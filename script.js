@@ -8,8 +8,12 @@ const buildings = [
     { id: 'F', name: 'Rakennus F', start: 48, end: 53 }
 ];
 
+const API_BASE_URL = '/api';
+
 // State management
-let reservations = JSON.parse(localStorage.getItem('tallikartta_reservations')) || {};
+let reservations = {};
+let horses = [];
+let trainers = [];
 let currentBuildingId = null;
 
 // DOM Elements
@@ -34,11 +38,73 @@ const horseNameInput = document.getElementById('horse-name');
 const trainerInput = document.getElementById('trainer');
 const arrivalTimeInput = document.getElementById('arrival-time');
 const departureTimeInput = document.getElementById('departure-time');
+const horsesList = document.getElementById('horses-list');
+const trainersList = document.getElementById('trainers-list');
 
 // Initialize the application
-function init() {
+async function init() {
+    await loadData();
+    renderDataLists();
     renderBuildings();
     setupEventListeners();
+}
+
+async function apiRequest(path, options = {}) {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+        headers: {
+            'Content-Type': 'application/json',
+            ...(options.headers || {})
+        },
+        ...options
+    });
+
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch (_) {
+        payload = null;
+    }
+
+    if (!response.ok) {
+        const errorMessage = payload?.error || 'Palvelinvirhe.';
+        throw new Error(errorMessage);
+    }
+
+    return payload;
+}
+
+function toDateTimeLocalValue(dateTimeString) {
+    if (!dateTimeString) return '';
+    return dateTimeString.replace(' ', 'T').slice(0, 16);
+}
+
+function toSqlDateTime(dateTimeLocalValue) {
+    if (!dateTimeLocalValue) return '';
+    return `${dateTimeLocalValue.replace('T', ' ')}:00`;
+}
+
+function renderDataLists() {
+    horsesList.innerHTML = horses.map(name => `<option value="${name}"></option>`).join('');
+    trainersList.innerHTML = trainers.map(name => `<option value="${name}"></option>`).join('');
+}
+
+async function loadData() {
+    const data = await apiRequest('/data');
+
+    horses = data.horses || [];
+    trainers = data.trainers || [];
+    reservations = {};
+
+    for (const stable of data.stables || []) {
+        if (!stable.varattu) continue;
+        const reservation = data.reservations?.[stable.id] || {};
+        reservations[stable.id] = {
+            horseName: reservation.horseName || '',
+            trainer: reservation.trainer || '',
+            arrivalTime: toDateTimeLocalValue(reservation.arrivalTime),
+            departureTime: toDateTimeLocalValue(reservation.departureTime)
+        };
+    }
 }
 
 // Render the left panel building cards
@@ -138,61 +204,72 @@ function closeModal() {
 }
 
 // Save reservation
-function saveReservation(e) {
+async function saveReservation(e) {
     e.preventDefault();
-    
-    const boxNumber = boxIdInput.value;
-    reservations[boxNumber] = {
-        horseName: horseNameInput.value,
-        trainer: trainerInput.value,
-        arrivalTime: arrivalTimeInput.value,
-        departureTime: departureTimeInput.value
-    };
-    
-    saveToLocalStorage();
-    closeModal();
-    
-    // Re-render current view
-    if (currentBuildingId) {
-        selectBuilding(currentBuildingId);
-    } else {
-        renderBuildings();
-    }
-}
 
-// Delete reservation
-function deleteReservation() {
-    const boxNumber = boxIdInput.value;
-    delete reservations[boxNumber];
-    
-    saveToLocalStorage();
-    closeModal();
-    
-    // Re-render current view
-    if (currentBuildingId) {
-        selectBuilding(currentBuildingId);
-    } else {
-        renderBuildings();
-    }
-}
+    try {
+        const boxNumber = boxIdInput.value;
+        await apiRequest(`/reservations/${boxNumber}`, {
+            method: 'POST',
+            body: JSON.stringify({
+                horseName: horseNameInput.value,
+                trainer: trainerInput.value,
+                arrivalTime: toSqlDateTime(arrivalTimeInput.value),
+                departureTime: toSqlDateTime(departureTimeInput.value)
+            })
+        });
 
-// Clear all reservations
-function clearAllReservations() {
-    if (confirm('Haluatko varmasti tyhjentää kaikki varaukset? Tätä toimintoa ei voi perua.')) {
-        reservations = {};
-        saveToLocalStorage();
-        
+        await loadData();
+        renderDataLists();
+        closeModal();
+
         if (currentBuildingId) {
             selectBuilding(currentBuildingId);
         } else {
             renderBuildings();
         }
+    } catch (error) {
+        alert(`Varauksen tallennus epäonnistui: ${error.message}`);
     }
 }
 
-// Save to Local Storage
-function saveToLocalStorage() {
-    localStorage.setItem('tallikartta_reservations', JSON.stringify(reservations));
+// Delete reservation
+async function deleteReservation() {
+    try {
+        const boxNumber = boxIdInput.value;
+        await apiRequest(`/reservations/${boxNumber}`, { method: 'DELETE' });
+
+        await loadData();
+        renderDataLists();
+        closeModal();
+
+        if (currentBuildingId) {
+            selectBuilding(currentBuildingId);
+        } else {
+            renderBuildings();
+        }
+    } catch (error) {
+        alert(`Varauksen poisto epäonnistui: ${error.message}`);
+    }
+}
+
+// Clear all reservations
+async function clearAllReservations() {
+    if (confirm('Haluatko varmasti tyhjentää kaikki varaukset? Tätä toimintoa ei voi perua.')) {
+        try {
+            await apiRequest('/reservations', { method: 'DELETE' });
+            await loadData();
+            renderDataLists();
+
+            if (currentBuildingId) {
+                selectBuilding(currentBuildingId);
+            } else {
+                renderBuildings();
+            }
+        } catch (error) {
+            alert(`Varausten tyhjennys epäonnistui: ${error.message}`);
+        }
+    }
 }
 
 // Setup all event listeners
@@ -218,4 +295,6 @@ function setupEventListeners() {
 }
 
 // Start the app
-init();
+init().catch((error) => {
+    alert(`Datan lataus epäonnistui: ${error.message}`);
+});
